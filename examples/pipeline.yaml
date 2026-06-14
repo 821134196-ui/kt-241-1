@@ -1,0 +1,117 @@
+pipelines:
+  - name: nginx_access
+    input:
+      kind: stdin
+    stages:
+      - type: parser
+        format: nginx
+      - type: timestamp_normalizer
+        source_field: time_local
+        target_field: "@timestamp"
+        use_current_if_missing: true
+      - type: add_metadata
+        add_hostname: true
+        add_pipeline_name: nginx_access
+      - type: masker
+        mask_message: true
+        mask_fields: true
+        rules:
+          - type: ip_address
+            fields:
+              - remote_addr
+            keep_octets: 2
+            mask_char: "x"
+          - type: phone
+            fields:
+              - "*"
+            keep_prefix: 3
+            keep_suffix: 4
+            mask_char: "*"
+          - type: email
+            fields:
+              - message
+            keep_prefix: 2
+            mask_char: "*"
+      - type: level_filter
+        min_level: INFO
+    outputs:
+      - type: stdout
+        format: json
+        pretty: true
+
+  - name: json_pipeline
+    input:
+      kind: stdin
+    stages:
+      - type: parser
+        format: json
+      - type: flatten
+        separator: "."
+        max_depth: 5
+      - type: add_metadata
+        add_hostname: true
+        add_pipeline_name: json_pipeline
+      - type: masker
+        rules:
+          - type: phone
+            fields:
+              - "*"
+          - type: id_card
+            fields:
+              - "*"
+          - type: bank_card
+            fields:
+              - "*"
+          - type: ip_address
+            fields:
+              - "ip"
+              - "remote_addr"
+              - "client_ip"
+      - type: deduplicator
+        fields:
+          - message
+        max_entries: 10000
+        use_message: true
+    outputs:
+      - type: stdout
+        format: json
+      - type: file
+        path: ./output.json
+        format: json
+        append: true
+
+  - name: syslog_secure
+    input:
+      kind: tail
+      path: /var/log/syslog
+    stages:
+      - type: parser
+        format: syslog
+      - type: add_metadata
+        add_hostname: true
+      - type: field_filter
+        match_all: false
+        conditions:
+          - field: message
+            operator: contains
+            value: "ERROR"
+          - field: level
+            operator: equals
+            value: "ERROR"
+      - type: masker
+        rules:
+          - type: regex
+            pattern: "password=([^\\s]+)"
+            replacement: "***"
+            fields:
+              - message
+            group: 1
+    outputs:
+      - type: http
+        url: "http://log-collector:8080/ingest"
+        method: POST
+        batch_size: 100
+
+hot_reload:
+  enabled: true
+  interval_ms: 5000
